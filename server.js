@@ -1,0 +1,24 @@
+const express=require('express'), multer=require('multer'), fs=require('fs'), path=require('path'), crypto=require('crypto');
+const app=express(), PORT=process.env.PORT||3000, ADMIN_PASSWORD=process.env.ADMIN_PASSWORD||'2468';
+const STORE=process.env.RAILWAY_VOLUME_MOUNT_PATH || path.join(__dirname,'storage');
+const DATA=path.join(STORE,'data.json'), UP=path.join(STORE,'uploads');
+fs.mkdirSync(UP,{recursive:true});
+if(!fs.existsSync(DATA)) fs.writeFileSync(DATA,JSON.stringify({orders:[]},null,2));
+const read=()=>JSON.parse(fs.readFileSync(DATA,'utf8')), write=d=>fs.writeFileSync(DATA,JSON.stringify(d,null,2));
+app.use(express.json()); app.use(express.static(path.join(__dirname,'public')));
+app.use('/uploads', express.static(UP));
+const storage=multer.diskStorage({destination:(req,file,cb)=>cb(null,UP),filename:(req,file,cb)=>cb(null,Date.now()+'-'+crypto.randomBytes(5).toString('hex')+path.extname(file.originalname).toLowerCase())});
+const upload=multer({storage,limits:{fileSize:5*1024*1024},fileFilter:(req,file,cb)=>cb(null,['image/jpeg','image/png','image/webp'].includes(file.mimetype))});
+const auth=(req,res,next)=>{if(req.headers.authorization!=='Bearer '+ADMIN_PASSWORD)return res.status(401).json({error:'Password admin salah'});next()};
+app.post('/api/orders',upload.single('proof'),(req,res)=>{try{
+ if(!req.file)return res.status(400).json({error:'Bukti pembayaran wajib JPG, PNG, atau WEBP (maks. 5 MB).'});
+ const {customer,roblox}=req.body;if(!customer?.trim()||!roblox?.trim())return res.status(400).json({error:'Nama dan username Roblox wajib diisi.'});
+ const db=read(),order={id:'JFF-'+Date.now().toString().slice(-8),customer:customer.trim(),roblox:roblox.trim(),package:'100 ROBUX',price:13000,proof:'/uploads/'+req.file.filename,status:'Menunggu verifikasi',createdAt:new Date().toISOString(),messages:[]};
+ db.orders.unshift(order);write(db);res.json({ok:true,id:order.id});
+ }catch(e){res.status(500).json({error:'Gagal menyimpan pesanan.'})}});
+app.get('/api/admin/orders',auth,(req,res)=>res.json(read().orders));
+app.post('/api/admin/orders/:id/reply',auth,(req,res)=>{const db=read(),o=db.orders.find(x=>x.id===req.params.id);if(!o)return res.status(404).json({error:'Pesanan tidak ditemukan'});o.messages.push({from:'Admin',text:String(req.body.text||'').slice(0,1000),at:new Date().toISOString()});write(db);res.json({ok:true})});
+app.post('/api/admin/orders/:id/status',auth,(req,res)=>{const db=read(),o=db.orders.find(x=>x.id===req.params.id);if(!o)return res.status(404).json({error:'Pesanan tidak ditemukan'});o.status=req.body.status==='Sudah dibayar'?'Sudah dibayar':'Menunggu verifikasi';write(db);res.json({ok:true})});
+app.get('/api/orders/:id', (req,res)=>{const o=read().orders.find(x=>x.id===req.params.id);if(!o)return res.status(404).json({error:'Pesanan tidak ditemukan'});res.json({id:o.id,status:o.status,messages:o.messages})});
+app.post('/api/orders/:id/message',(req,res)=>{const db=read(),o=db.orders.find(x=>x.id===req.params.id);if(!o)return res.status(404).json({error:'Pesanan tidak ditemukan'});const text=String(req.body.text||'').trim().slice(0,1000);if(!text)return res.status(400).json({error:'Pesan kosong'});o.messages.push({from:'Customer',text,at:new Date().toISOString()});write(db);res.json({ok:true})});
+app.listen(PORT,()=>console.log('JFFUNSTORE berjalan di port '+PORT));
